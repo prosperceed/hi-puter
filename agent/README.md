@@ -172,3 +172,7 @@ The workflow refuses to publish if the tag doesn't match `__version__`. It can a
 ```
 
 The voice loop, assistant, tools and Ollama client are tested with fakes, so the suite needs no microphone, speech models or Ollama. Real microphone, speaker and Windows behavior are not covered by the tests.
+
+## License
+
+MIT © 2026 Prosper Success. See [LICENSE](LICENSE).

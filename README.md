@@ -142,3 +142,7 @@ PYTHONPATH=src .venv/bin/python -m pytest -q
 ```
 
 See the Python-specific notes in [agent/README.md](./agent/README.md).
+
+## License
+
+MIT © 2026 Prosper Success. See [LICENSE](LICENSE).
