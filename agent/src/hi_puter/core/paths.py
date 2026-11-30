@@ -26,6 +26,16 @@ class AppPaths:
         return self.runtime_dir / "hi-puter.lock"
 
     @property
+    def status_file(self) -> Path:
+        """What the background process is doing, so `hi-puter start` can report it."""
+        return self.runtime_dir / "hi-puter.status"
+
+    @property
+    def stop_file(self) -> Path:
+        """Created by `hi-puter stop` to ask the background process to finish cleanly."""
+        return self.runtime_dir / "hi-puter.stop"
+
+    @property
     def log_file(self) -> Path:
         return self.state_dir / "hi-puter.log"
 

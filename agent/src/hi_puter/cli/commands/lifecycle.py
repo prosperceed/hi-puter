@@ -9,26 +9,33 @@ from hi_puter.runtime.lifecycle import is_running, start, stop
 def start_command(
     foreground: bool = typer.Option(False, "--foreground", help="Run in the current terminal."),
 ) -> None:
-    """Start the Hi-Puter daemon."""
+    """Start Hi-Puter in the background."""
     paths = get_paths()
     paths.ensure()
     try:
-        load_config(paths.config_file)
+        config = load_config(paths.config_file)
     except Exception as exc:
         typer.echo(f"Cannot start: {exc}", err=True)
         raise typer.Exit(1) from exc
+    if not foreground:
+        typer.echo("Starting Hi-Puter...")
     try:
-        pid = start(paths.pid_file, foreground)
+        started = start(paths, foreground, on_progress=lambda step: typer.echo(f"  {step}..."))
     except LifecycleError as exc:
-        typer.echo(str(exc), err=True)
+        typer.echo(f"Hi-Puter couldn't start: {exc}", err=True)
         raise typer.Exit(1) from exc
-    typer.echo(f"Hi-Puter started (pid {pid}).")
+    if foreground:
+        return
+    if started.ready:
+        typer.echo(f"Hi-Puter is listening. Say “{config.wake.name.title()}”.")
+    else:
+        typer.echo("Hi-Puter is still starting in the background; check with: hi-puter status")
 
 
 def stop_command() -> None:
-    """Stop the Hi-Puter daemon."""
+    """Stop Hi-Puter."""
     try:
-        stop(get_paths().pid_file)
+        stop(get_paths())
     except LifecycleError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -36,10 +43,9 @@ def stop_command() -> None:
 
 
 def status_command() -> None:
-    """Show daemon status."""
+    """Show whether Hi-Puter is running."""
     paths = get_paths()
-    running = is_running(paths.pid_file)
-    if running:
+    if is_running(paths):
         typer.echo(f"running (pid {paths.pid_file.read_text().strip()})")
     else:
         typer.echo("stopped")
