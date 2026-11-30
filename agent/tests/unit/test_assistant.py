@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
@@ -7,16 +7,17 @@ from fakes import FakeAdapter, ScriptedModel, call
 from hi_puter.brain.assistant import (
     GREETING,
     MODEL_FAILED,
+    MODEL_SLOW,
     NO_MODEL,
     Assistant,
     count_parts,
     is_yes,
     speakable,
 )
-from hi_puter.brain.llm import ChatReply, ToolCall
+from hi_puter.brain.llm import LOAD_TIMEOUT_SECONDS, ChatReply, ToolCall
 from hi_puter.brain.tools import build_toolbox
 from hi_puter.core.config import Config
-from hi_puter.core.errors import ModelError
+from hi_puter.core.errors import ModelError, ModelTimeout
 
 NOW = datetime(2026, 11, 25, 15, 4)
 
@@ -163,7 +164,7 @@ def test_without_a_model_only_simple_commands_work() -> None:
 
 def test_model_errors_fall_back_politely() -> None:
     class Broken:
-        def chat(self, *_args: object) -> ChatReply:
+        def chat(self, *_args: object, **_kwargs: object) -> ChatReply:
             raise ModelError("connection refused")
 
     assistant, _ = make(Broken())
@@ -294,3 +295,56 @@ def test_memory_is_forgotten_after_a_long_idle_period() -> None:
     assert len(model.requests[1]) == 4  # system, user, assistant, user
     assistant.handle("are you still there")  # 55 minutes later
     assert len(model.requests[2]) == 2  # system, user
+
+
+def test_a_request_the_model_must_read_from_scratch_gets_time_to_do_it() -> None:
+    """A cold prompt takes minutes on a slow CPU. Failing it cleared the cache again, so every
+    later request failed too: "I couldn't reach the language model" on everything."""
+    model = ScriptedModel(
+        ChatReply("Paris."),
+        ChatReply("Rome."),
+        ModelTimeout("Ollama didn't answer within 90s."),
+        ChatReply("Berlin."),
+    )
+    assistant, _ = make(model)
+    assert assistant.handle("capital of france?").text == "Paris."
+    assert assistant.handle("and italy?").text == "Rome."
+    assert assistant.handle("and spain?").text == MODEL_SLOW
+    assert assistant.handle("and germany?").text == "Berlin."
+    # cold, cached, cached (timed out, so the cache is gone), cold again
+    assert model.timeouts == [LOAD_TIMEOUT_SECONDS, None, None, LOAD_TIMEOUT_SECONDS]
+
+
+def test_forgetting_the_conversation_makes_the_next_request_cold() -> None:
+    model = ScriptedModel(ChatReply("One."), ChatReply("Two."))
+    assistant, _ = make(model)
+    assistant.handle("say one")
+    assistant.reset()
+    assistant.handle("say two")
+    assert model.timeouts == [LOAD_TIMEOUT_SECONDS, LOAD_TIMEOUT_SECONDS]
+
+
+def test_the_model_is_warmed_again_whenever_it_loses_the_conversation() -> None:
+    model = ScriptedModel(
+        ChatReply("Hello."),  # prime
+        ChatReply("Paris."),
+        ModelTimeout("Ollama didn't answer within 90s."),
+        ChatReply("Hello."),  # prime again, in the background
+        ChatReply("Berlin."),
+    )
+    now = [NOW]
+    assistant, _ = make(model)
+    assistant.clock = lambda: now[0]
+    assert assistant.needs_warming() and not assistant.ready  # just started
+    assistant.prime()
+    assert assistant.ready and not assistant.needs_warming()
+    assert assistant.handle("capital of france?").text == "Paris."
+    assert not assistant.needs_warming()
+    assert assistant.handle("and spain?").text == MODEL_SLOW
+    assert assistant.needs_warming()  # the timeout dropped the cache
+    assistant.prime()
+    assert assistant.handle("and germany?").text == "Berlin."
+    assert model.timeouts[-1] is None  # quick: extends what prime already read
+    assert not assistant.needs_warming()
+    now[0] = NOW + timedelta(hours=1)
+    assert assistant.needs_warming()  # an hour idle: the conversation is forgotten anyway

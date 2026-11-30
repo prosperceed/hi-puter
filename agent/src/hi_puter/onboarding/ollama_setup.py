@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 import psutil
 
@@ -32,6 +32,30 @@ def install_command(platform: str = sys.platform) -> list[str] | None:
 def recommended_model(total_memory: int | None = None) -> str:
     memory = total_memory if total_memory is not None else psutil.virtual_memory().total
     return LARGE_MODEL if memory >= LARGE_MODEL_MIN_RAM else SMALL_MODEL
+
+
+def fits(model: str, total_memory: int | None = None) -> bool:
+    """Whether this computer can hold `model` in memory next to a browser without swapping.
+
+    A swapping model answers in minutes, not seconds, which looks exactly like a broken one.
+    """
+    memory = total_memory if total_memory is not None else psutil.virtual_memory().total
+    return model != LARGE_MODEL or memory >= LARGE_MODEL_MIN_RAM
+
+
+def choose_model(
+    wanted: str, installed: Collection[str] | None, total_memory: int | None = None
+) -> str:
+    """The model to actually run: `wanted`, unless it is too big for this computer.
+
+    `installed` is what Ollama has downloaded, or None when Ollama can't be asked.
+    """
+    memory = total_memory if total_memory is not None else psutil.virtual_memory().total
+    if fits(wanted, memory):
+        return wanted
+    if installed is None or SMALL_MODEL in installed:
+        return SMALL_MODEL
+    return wanted  # nothing smaller downloaded: slow beats not working at all
 
 
 def ensure_running(

@@ -1,3 +1,4 @@
+import os
 import re
 from typing import Protocol
 
@@ -20,7 +21,12 @@ class WhisperTranscriber:
         from hi_puter.onboarding.speech_setup import use_plain_downloads
 
         use_plain_downloads()  # a first start downloads the model; avoid Xet stalls
-        self._model = WhisperModel(model, device="cpu", compute_type=compute_type)
+        # Half the CPU at most: background noise also gets transcribed (to look for the wake
+        # name), and it mustn't starve the language model or the desktop while that happens.
+        threads = max(1, (os.cpu_count() or 2) // 2)
+        self._model = WhisperModel(
+            model, device="cpu", compute_type=compute_type, cpu_threads=threads
+        )
         self._language = "en" if model.endswith(".en") else None
         # Priming with the wake name and command words makes Whisper spell them the way we expect.
         # Wording chosen by testing: the name must lead, or "Hey Nova" is misheard.

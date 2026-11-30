@@ -69,10 +69,11 @@ class FakeAdapter:
 class ScriptedModel:
     """Returns queued replies and records every request."""
 
-    def __init__(self, *replies: ChatReply) -> None:
+    def __init__(self, *replies: ChatReply | Exception) -> None:
         self.replies = deque(replies)
         self.requests: list[list[Message]] = []
         self.max_tokens: list[int | None] = []
+        self.timeouts: list[float | None] = []
 
     def chat(
         self,
@@ -83,7 +84,11 @@ class ScriptedModel:
     ) -> ChatReply:
         self.requests.append([dict(message) for message in messages])
         self.max_tokens.append(max_tokens)
-        return self.replies.popleft()
+        self.timeouts.append(timeout)
+        reply = self.replies.popleft()
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
 
 def call(name: str, **arguments: Any) -> ChatReply:

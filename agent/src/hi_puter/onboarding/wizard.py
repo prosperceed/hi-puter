@@ -182,7 +182,7 @@ class Wizard:
 
     def _choose_model(self, config: Config, client: OllamaClient) -> Config:
         if _has_model(client):
-            self.console.say(f"  ✓ {config.llm.model} is ready.")
+            self.console.say(f"  ✓ {client.model} is ready.")
             return config
         memory = self.total_memory()
         model = ollama_setup.recommended_model(memory)

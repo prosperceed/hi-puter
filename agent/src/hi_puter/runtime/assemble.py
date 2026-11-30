@@ -1,4 +1,5 @@
 import dataclasses
+import logging
 from pathlib import Path
 
 from hi_puter.adapters.base import SystemAdapter
@@ -7,7 +8,12 @@ from hi_puter.brain.llm import OllamaClient
 from hi_puter.brain.tools import build_toolbox
 from hi_puter.brain.writer import Writer
 from hi_puter.core.config import Config
+from hi_puter.core.errors import ModelError
 from hi_puter.core.paths import AppPaths
+from hi_puter.onboarding.ollama_setup import choose_model, fits
+
+log = logging.getLogger("hi_puter")
+MODEL_LIST_TIMEOUT = 5.0
 
 
 class DryRunAdapter:
@@ -72,11 +78,12 @@ class DryRunAdapter:
         self._show(f"power {kind}")
 
 
-def make_model(config: Config) -> OllamaClient | None:
+def make_model(config: Config, total_memory: int | None = None) -> OllamaClient | None:
+    """A client for the configured model, or a smaller one if this computer can't hold it."""
     if not config.llm.enabled:
         return None
     llm = config.llm
-    return OllamaClient(
+    client = OllamaClient(
         llm.host,
         llm.model,
         temperature=llm.temperature,
@@ -84,13 +91,27 @@ def make_model(config: Config) -> OllamaClient | None:
         timeout=llm.timeout_seconds,
         keep_alive=llm.keep_alive,
     )
+    if fits(llm.model, total_memory):
+        return client
+    try:
+        installed: list[str] | None = client.models(timeout=MODEL_LIST_TIMEOUT)
+    except ModelError:
+        installed = None
+    chosen = choose_model(llm.model, installed, total_memory)
+    if chosen != llm.model:
+        log.info("%s needs more memory than this computer has; using %s.", llm.model, chosen)
+        client.model = chosen
+    else:
+        log.warning("%s is too big for this computer's memory and will be slow.", llm.model)
+    return client
 
 
 def build_assistant(config: Config, paths: AppPaths, adapter: SystemAdapter) -> Assistant:
     model = make_model(config)
     writing_model = model
-    if model is not None and config.documents.model.strip():
-        llm = dataclasses.replace(config.llm, model=config.documents.model.strip())
+    writing = config.documents.model.strip()
+    if model is not None and writing and fits(writing):
+        llm = dataclasses.replace(config.llm, model=writing)
         writing_model = make_model(dataclasses.replace(config, llm=llm))
     writer = Writer(writing_model, config.documents.path) if writing_model is not None else None
     toolbox = build_toolbox(adapter, config, notes_file=paths.data_dir / "notes.md", writer=writer)

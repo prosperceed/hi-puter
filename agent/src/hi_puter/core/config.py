@@ -79,6 +79,8 @@ class DocumentsConfig:
 class LlmConfig:
     enabled: bool = True
     host: str = "http://127.0.0.1:11434"
+    # Used when the computer has the memory for it; with less, Hi-Puter uses qwen3.5:2b instead
+    # (see onboarding.ollama_setup.choose_model), so adding RAM switches up automatically.
     model: str = "qwen3.5:4b"
     temperature: float = 0.2
     max_steps: int = 5

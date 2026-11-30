@@ -20,7 +20,7 @@ from threading import Event, Thread
 from hi_puter.adapters.factory import get_adapter
 from hi_puter.brain.assistant import Assistant
 from hi_puter.brain.llm import LOAD_TIMEOUT_SECONDS
-from hi_puter.core.config import Config, load_config
+from hi_puter.core.config import load_config
 from hi_puter.core.errors import ActionError, AudioError, ConfigError, ModelError
 from hi_puter.core.logging import configure_logging
 from hi_puter.core.paths import AppPaths, get_paths
@@ -34,18 +34,29 @@ PORTAUDIO_MISSING = "The PortAudio audio library is missing. Run: hi-puter setup
 MIC_MISSING = "No microphone is available. Plug one in or check hi-puter doctor."
 
 
-def _warm_model(assistant: Assistant, config: Config, log: logging.Logger) -> None:
+WARM_CHECK_SECONDS = 15.0
+WARM_RETRY_SECONDS = 120.0
+
+
+def _keep_warm(assistant: Assistant, log: logging.Logger, stop: Event) -> None:
+    """Load the model at start, and re-read the conversation whenever it falls out of the
+    model's cache, so the user doesn't wait minutes for it on their next request."""
     if assistant.model is None:
         log.info("Language model disabled; only simple commands are available.")
         return
-    started = time.monotonic()
-    try:
-        assistant.prime(timeout=LOAD_TIMEOUT_SECONDS)
-        log.info(
-            "Language model %s is ready (%.0fs).", config.llm.model, time.monotonic() - started
-        )
-    except ModelError as exc:
-        log.warning("%s Simple commands still work.", exc)
+    name = getattr(assistant.model, "model", "the language model")
+    while not stop.is_set():
+        if assistant.needs_warming():
+            started = time.monotonic()
+            try:
+                assistant.prime(timeout=LOAD_TIMEOUT_SECONDS)
+            except ModelError as exc:
+                log.warning("%s Simple commands still work.", exc)
+            if assistant.ready:
+                log.info("Language model %s is ready (%.0fs).", name, time.monotonic() - started)
+            else:
+                stop.wait(WARM_RETRY_SECONDS)  # Ollama is down or swamped; don't hammer it
+        stop.wait(WARM_CHECK_SECONDS)
 
 
 def _unload_model(assistant: Assistant, log: logging.Logger) -> None:
@@ -121,7 +132,7 @@ def run(paths: AppPaths, stop: Event, log: logging.Logger) -> int:
         return 1
 
     # Only now, with every check passed, do background threads start.
-    Thread(target=_warm_model, args=(assistant, config, log), daemon=True).start()
+    Thread(target=_keep_warm, args=(assistant, log, stop), daemon=True).start()
     Thread(target=_watch_stop_file, args=(paths.stop_file, stop), daemon=True).start()
     loop = VoiceLoop(
         source=listener,

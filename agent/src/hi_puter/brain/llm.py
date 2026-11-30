@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any, Protocol
 
-from hi_puter.core.errors import ModelError
+from hi_puter.core.errors import ModelError, ModelTimeout
 
 log = logging.getLogger("hi_puter")
 
@@ -104,9 +104,13 @@ class OllamaClient:
         except ModelError:
             return None
 
+    def models(self, timeout: float | None = None) -> list[str]:
+        """Names of the models Ollama has downloaded."""
+        models = self._get("/api/tags", timeout).get("models", [])
+        return sorted(str(item.get("name", "")) for item in models if isinstance(item, dict))
+
     def has_model(self) -> bool:
-        models = self._get("/api/tags").get("models", [])
-        names = {str(item.get("name", "")) for item in models if isinstance(item, dict)}
+        names = set(self.models())
         wanted = self.model if ":" in self.model else f"{self.model}:latest"
         return wanted in names or self.model in names
 
@@ -177,9 +181,9 @@ class OllamaClient:
             body["think"] = False
         return body
 
-    def _get(self, path: str) -> dict[str, Any]:
+    def _get(self, path: str, timeout: float | None = None) -> dict[str, Any]:
         url = f"{self.host}{path}"
-        return self._request(urllib.request.Request(url, method="GET"))  # noqa: S310
+        return self._request(urllib.request.Request(url, method="GET"), timeout)  # noqa: S310
 
     def _post(
         self, path: str, body: dict[str, Any], timeout: float | None = None
@@ -212,7 +216,7 @@ class OllamaClient:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             if isinstance(reason, TimeoutError) or "timed out" in str(reason):
-                raise ModelError(
+                raise ModelTimeout(
                     f"Ollama didn't answer within {wait:.0f}s. The model may still be loading, "
                     "or the computer is short on memory."
                 ) from exc

@@ -304,3 +304,26 @@ def test_summary_reports_remaining_problems(tmp_path: Path) -> None:
     )  # fmt: skip
     assert not wizard.run_all()
     assert "Almost there" in terminal.text and "no input devices found" in terminal.text
+
+
+def test_a_model_too_big_for_memory_falls_back_to_the_small_one() -> None:
+    """qwen3.5:4b on an 8 GB laptop swaps, and every answer takes minutes."""
+    small, large = ollama_setup.SMALL_MODEL, ollama_setup.LARGE_MODEL
+    both = {small, large}
+    assert ollama_setup.choose_model(large, both, 8 * GiB) == small
+    assert ollama_setup.choose_model(large, both, 16 * GiB) == large  # more RAM: switches up
+    assert ollama_setup.choose_model(small, both, 16 * GiB) == small  # never second-guess down
+    assert ollama_setup.choose_model(large, None, 8 * GiB) == small  # Ollama not answering
+    assert ollama_setup.choose_model(large, {large}, 8 * GiB) == large  # nothing smaller to use
+    assert ollama_setup.choose_model("llama3.2:3b", both, 8 * GiB) == "llama3.2:3b"
+
+
+def test_make_model_uses_the_model_that_fits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hi_puter.runtime.assemble import make_model
+
+    monkeypatch.setattr(OllamaClient, "models", lambda _self, timeout=None: ["qwen3.5:2b"])
+    config = dataclasses.replace(Config(), llm=LlmConfig(model="qwen3.5:4b"))
+    small_machine = make_model(config, total_memory=8 * GiB)
+    big_machine = make_model(config, total_memory=32 * GiB)
+    assert small_machine is not None and small_machine.model == "qwen3.5:2b"
+    assert big_machine is not None and big_machine.model == "qwen3.5:4b"

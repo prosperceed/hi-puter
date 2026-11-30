@@ -142,3 +142,26 @@ def test_stop_file_stops_the_loop(paths: AppPaths) -> None:
     paths.stop_file.touch()
     assert stop.wait(2)
     watcher.join(2)
+
+
+def test_the_model_is_kept_warm_in_the_background(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fakes import FakeAdapter, ScriptedModel
+
+    from hi_puter.brain.assistant import Assistant
+    from hi_puter.brain.llm import ChatReply
+    from hi_puter.brain.tools import build_toolbox
+    from hi_puter.core.config import Config
+
+    monkeypatch.setattr(daemon, "WARM_CHECK_SECONDS", 0.01)
+    assistant = Assistant(build_toolbox(FakeAdapter(), Config()), ScriptedModel(ChatReply("Hi.")))
+    stop = threading.Event()
+    keeper = threading.Thread(
+        target=daemon._keep_warm, args=(assistant, logging.getLogger("t"), stop)
+    )
+    keeper.start()
+    deadline = time.monotonic() + 2
+    while not assistant.ready and time.monotonic() < deadline:
+        time.sleep(0.01)
+    stop.set()
+    keeper.join(2)
+    assert assistant.ready and not keeper.is_alive()

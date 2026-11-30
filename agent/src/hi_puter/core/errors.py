@@ -10,6 +10,10 @@ class ModelError(HiPuterError):
     pass
 
 
+class ModelTimeout(ModelError):
+    """Ollama is reachable but didn't answer in time (still loading, or the CPU is busy)."""
+
+
 class AudioError(HiPuterError):
     pass
 

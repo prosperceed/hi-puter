@@ -16,10 +16,10 @@ from threading import Lock
 from typing import Any
 
 from hi_puter.actions.registry import HELP, intent_call
-from hi_puter.brain.llm import ChatModel, ChatReply, Message, ToolCall
+from hi_puter.brain.llm import LOAD_TIMEOUT_SECONDS, ChatModel, ChatReply, Message, ToolCall
 from hi_puter.brain.tools import ToolBox
 from hi_puter.brain.writer import DocumentRequest, Writer, document_kind, topic_phrase
-from hi_puter.core.errors import ModelError
+from hi_puter.core.errors import ModelError, ModelTimeout
 from hi_puter.nlu.catalog import Intent, Risk
 from hi_puter.nlu.matcher import match
 from hi_puter.nlu.normalize import normalize
@@ -28,6 +28,7 @@ log = logging.getLogger("hi_puter")
 
 NO_MODEL = "I can only do simple commands right now, because the language model isn't running."
 MODEL_FAILED = "I couldn't reach the language model. Simple commands still work."
+MODEL_SLOW = "The language model is taking too long right now. Simple commands still work."
 WHICH_APP = "Which app should I close?"
 NOT_NAMED = "Not closed: the user did not name this app. Ask which app to close."
 NOT_RUN = "Not run: waiting for the user to confirm an earlier action."
@@ -85,6 +86,7 @@ class Assistant:
         clock: Callable[[], datetime] = datetime.now,
         writer: Writer | None = None,
         open_documents: bool = True,
+        cold_timeout: float = LOAD_TIMEOUT_SECONDS,
     ) -> None:
         self.toolbox = toolbox
         self.model = model
@@ -98,11 +100,41 @@ class Assistant:
         self._history: list[Message] = []  # exact transcript after the system prompt
         self._last_used: datetime | None = None
         self._lock = Lock()
+        # Whether Ollama's cache already holds the transcript. When it doesn't, the next request
+        # re-reads the whole system prompt and tools (~1,100 tokens): over a minute on a slow
+        # CPU. That request gets `cold_timeout`; giving it the usual timeout made it fail, which
+        # cleared the cache again, so every later request failed the same way.
+        self.cold_timeout = cold_timeout
+        self._cached = False
+        self._warming = False
+
+    @property
+    def ready(self) -> bool:
+        """The model has the conversation cached, so the next request is quick."""
+        return self._cached
+
+    @property
+    def warming(self) -> bool:
+        return self._warming
+
+    def needs_warming(self) -> bool:
+        """Whether a background `prime` would save the user a long wait on the next request.
+
+        Re-reading the prompt takes minutes on a slow CPU but seconds to extend, so it is
+        better done while nobody is waiting: after a start, a failed request, a trimmed
+        conversation, or a long idle spell (when the conversation is forgotten anyway).
+        """
+        if self.model is None or self._warming:
+            return False
+        if not self._cached:
+            return True
+        return self._last_used is not None and self.clock() - self._last_used > self.idle_forget
 
     def reset(self) -> None:
         """Forget the conversation."""
         with self._lock:
             self._history.clear()
+            self._cached = False
 
     def prime(self, timeout: float | None = None) -> None:
         """Load the model and hold the first exchange, so the first real request is quick.
@@ -112,12 +144,17 @@ class Assistant:
         """
         if self.model is None:
             return
-        warm = getattr(self.model, "warm", None)
-        if warm is not None:
-            warm()
         with self._lock:
-            self._history.clear()
-            self._think(GREETING, timeout=timeout)
+            self._warming = True
+            try:
+                warm = getattr(self.model, "warm", None)
+                if warm is not None:
+                    warm()
+                self._history.clear()
+                self._last_used = None
+                self._think(GREETING, timeout=timeout)
+            finally:
+                self._warming = False
 
     def is_quick(self, text: str) -> bool:
         """True when the request is handled by the regex matcher without the model."""
@@ -147,6 +184,7 @@ class Assistant:
             now = self.clock()
             if self._last_used is not None and now - self._last_used > self.idle_forget:
                 self._history.clear()
+                self._cached = False
             self._last_used = now
             intent = self._quick_intent(text)
             if intent is not None:
@@ -260,6 +298,8 @@ class Assistant:
         results: list[str] = []
         seen: set[str] = set()
         repeats = 0
+        # Only the first call can be cold: each later one extends what the model just read.
+        first_timeout = timeout if timeout is not None or self._cached else self.cold_timeout
 
         def said() -> str:
             # Ask "which app?" only when nothing else was done.
@@ -268,12 +308,13 @@ class Assistant:
 
         def finish(reply: Reply) -> Reply:
             self._history = messages[1:]
+            self._cached = True
             self._trim()
             return reply
 
         try:
-            for _ in range(self.max_steps):
-                reply = self._chat(messages, schemas, timeout)
+            for step in range(self.max_steps):
+                reply = self._chat(messages, schemas, first_timeout if step == 0 else timeout)
                 if not reply.tool_calls:
                     messages.append(reply.as_message())  # raw, exactly as generated
                     return finish(
@@ -338,7 +379,9 @@ class Assistant:
             log.warning("Language model failed: %s", exc)
             # The model's cache no longer matches a clean transcript: start over next time.
             self._history = []
-            return Reply(said() or MODEL_FAILED, actions=done)
+            self._cached = False
+            failed = MODEL_SLOW if isinstance(exc, ModelTimeout) else MODEL_FAILED
+            return Reply(said() or failed, actions=done)
         return finish(Reply(said() or TOO_MANY_STEPS, actions=done))
 
     def _chat(
@@ -383,6 +426,7 @@ class Assistant:
             _size(self._history) > self.memory_chars // 2 or self._history[0]["role"] != "user"
         ):
             self._history.pop(0)
+        self._cached = False  # the transcript no longer starts where the model's cache does
 
 
 def speakable(text: str) -> str:

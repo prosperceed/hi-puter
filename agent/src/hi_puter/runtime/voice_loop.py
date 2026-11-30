@@ -31,6 +31,8 @@ log = logging.getLogger("hi_puter")
 WAKE_WINDOW_BYTES = int(2.5 * 16_000 * 2)
 
 
+WARMING = "One moment, the language model is still loading."
+
 # Said on their own, these end a dictation.
 FINISHED_ALONE = frozenset(
     {"done", "i'm done", "im done", "i am done", "that's it", "thats it", "that's all",
@@ -132,8 +134,8 @@ class VoiceLoop:
             log.info("Session ended; listening for %r", self.wake_name)
 
     def _respond(self, request: str) -> Reply:
-        if not self.assistant.is_quick(request) and self.voice.working_phrase:
-            self._say(self.voice.working_phrase)
+        if not self.assistant.is_quick(request):
+            self._say(WARMING if self.assistant.warming else self.voice.working_phrase)
         reply = self.assistant.handle(request)
         self._say(reply.text)
         if reply.dictation is not None:

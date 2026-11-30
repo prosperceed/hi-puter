@@ -104,11 +104,11 @@ def _model(config: Config) -> list[tuple[str, str, str]]:
         return [(PASS, "Ollama", f"version {version}"), (FAIL, "Language model", str(exc))]
     return [
         (PASS, "Ollama", f"version {version} at {config.llm.host}"),
-        (PASS, "Language model", config.llm.model)
+        (PASS, "Language model", model.model)
         if pulled
         else (
             FAIL,
             "Language model",
-            f"{config.llm.model} not downloaded; run: ollama pull {config.llm.model}",
+            f"{model.model} not downloaded; run: ollama pull {model.model}",
         ),
     ]
